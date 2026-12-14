@@ -892,13 +892,14 @@ export function App() {
           }
         }
 
+        // הגגות נעלמים אך ורק כשהשחקן נכנס לתוך המבנה או המכרה
         for (const b of buildingsRef.current) {
-          const inside = isPointInsideBuilding(posRef.current.x, posRef.current.y, b);
-          b.roofAlpha += ((inside ? 0 : 1) - b.roofAlpha) * 0.16;
+          const isInside = isPointInsideBuilding(posRef.current.x, posRef.current.y, b);
+          b.roofAlpha += ((isInside ? 0 : 1) - b.roofAlpha) * 0.18;
         }
         for (const m of minesRef.current) {
-          const inside = isPointInsideMine(posRef.current.x, posRef.current.y, m);
-          m.roofAlpha += ((inside ? 0 : 1) - m.roofAlpha) * 0.16;
+          const isInside = isPointInsideMine(posRef.current.x, posRef.current.y, m);
+          m.roofAlpha += ((isInside ? 0 : 1) - m.roofAlpha) * 0.18;
         }
 
         for (const a of animalsRef.current) {

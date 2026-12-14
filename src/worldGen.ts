@@ -104,6 +104,26 @@ export const getBiome = (x: number, y: number): BiomeType => {
   return 'forest';
 };
 
+// סנכרון מלא עם renderer.ts:
+// אזורי סלעים/מינרלים הם כיסים קומפקטיים ומרוכזים ("מסעות כרייה"), ויערות דחוסים רחבים ועשירים
+export const getGroundZoneModifier = (wx: number, wy: number): 'rocky' | 'dense_forest' | 'normal' => {
+  // כיסי מינרלים קטנים וממוקדים יותר (תדר גבוה יותר וסף גבוה יותר)
+  const rx = Math.sin(wx * 0.0046 + 0.7);
+  const ry = Math.cos(wy * 0.0046 - 0.3);
+  const rDiag = Math.sin((wx - wy) * 0.0034);
+  const rockyScore = rx * ry * 0.72 + rDiag * 0.28;
+  if (rockyScore > 0.54) return 'rocky';
+
+  // אזורי יערות דחוסים
+  const fx = Math.sin(wx * 0.0023 - 0.4);
+  const fy = Math.cos(wy * 0.0023 + 0.8);
+  const fDiag = Math.cos((wx + wy) * 0.0018);
+  const forestScore = fx * 0.45 + fy * 0.45 + fDiag * 0.3;
+  if (forestScore > 0.42) return 'dense_forest';
+
+  return 'normal';
+};
+
 export const getBlendedGroundBiome = (wx: number, wy: number, fallbackBiome: BiomeType): BiomeType => {
   if (fallbackBiome === 'ocean' || fallbackBiome === 'shallow') return fallbackBiome;
 
@@ -246,7 +266,7 @@ export const isNearWaterForFishing = (x: number, y: number, nodes: WorldNode[]) 
     }
   }
   for (const n of nodes) {
-    if (n.type === 'water' && Math.hypot(x - n.x, y - n.y) < 165) return true;
+    if (n.type === 'water' && Math.hypot(x - n.x, y - n.y) < 250) return true;
   }
   return false;
 };
@@ -272,18 +292,173 @@ export const generateWorldNodes = (): WorldNode[] => {
   const nodes: WorldNode[] = [];
   let idCounter = 1;
 
-  const isValidSpawn = (x: number, y: number, minVal: number, minSpacing = 120) => {
+  const isValidSpawn = (x: number, y: number, minVal: number, minSpacing = 110, isLake = false) => {
     if (getTerrainValue(x, y) <= minVal) return false;
     if (getElevationLevel(x, y) === 2) return false;
     if (isRampTile(x, y)) return false;
-    if (Math.hypot(x - WORLD_WIDTH / 2, y - WORLD_HEIGHT / 2) < 340) return false;
+    if (Math.hypot(x - WORLD_WIDTH / 2, y - WORLD_HEIGHT / 2) < 380) return false;
+
     for (const n of nodes) {
-      if (Math.hypot(x - n.x, y - n.y) < minSpacing) return false;
+      const dist = Math.hypot(x - n.x, y - n.y);
+      if (isLake && n.type === 'water') {
+        // מונע משני אגמים להופיע קרוב אחד לשני
+        if (dist < 1150) return false;
+      } else if (isLake || n.type === 'water') {
+        // מרווח סביב אגם גדול כדי שעצים וסלעים לא יגדלו בתוך המים
+        if (dist < 245) return false;
+      } else {
+        if (dist < minSpacing) return false;
+      }
     }
     return true;
   };
 
-  const spawnCluster = (
+  // 1. אגמים גדולים ומרווחים ברחבי העולם (ללא 2 אגמים צמודים)
+  let lakeAttempts = 0;
+  let lakesPlaced = 0;
+  while (lakesPlaced < 42 && lakeAttempts < 4500) {
+    lakeAttempts++;
+    const lx = snap(3200 + Math.random() * (WORLD_WIDTH - 6400));
+    const ly = snap(3200 + Math.random() * (WORLD_HEIGHT - 6400));
+    if (getGroundZoneModifier(lx, ly) === 'rocky') continue;
+
+    if (isValidSpawn(lx, ly, 0.12, 260, true)) {
+      const biome = getBiome(lx, ly);
+      let variant = 0;
+      if (biome === 'desert') variant = 1;
+      else if (biome === 'swamp') variant = 2;
+      else if (biome === 'tundra') variant = 3;
+
+      nodes.push({
+        id: idCounter++,
+        type: 'water',
+        x: lx,
+        y: ly,
+        variant,
+        subShape: 0,
+        scale: 1,
+        flip: Math.random() > 0.5,
+        cooldown: 0,
+      });
+      lakesPlaced++;
+    }
+  }
+
+  // 2. מסעות כרייה ממוקדים בתוך כיסי האבנים והמינרלים (rocky)
+  // סורק ישירות את מרכזי הכיסים כדי שכל כיס יהיה מלא באבנים, קריסטלים, מינרלים ותיבת אוצר
+  for (let gx = 3200; gx < WORLD_WIDTH - 3200; gx += 480) {
+    for (let gy = 3200; gy < WORLD_HEIGHT - 3200; gy += 480) {
+      if (getGroundZoneModifier(gx, gy) !== 'rocky') continue;
+      if (getTerrainValue(gx, gy) <= 0.08 || getElevationLevel(gx, gy) === 2) continue;
+
+      // תיבת אוצר במרכז מסע המינרלים
+      if (Math.random() < 0.55 && isValidSpawn(gx, gy, 0.08, 120)) {
+        nodes.push({
+          id: idCounter++,
+          type: 'chest',
+          x: snap(gx),
+          y: snap(gy),
+          variant: 0,
+          subShape: 0,
+          scale: 1,
+          flip: false,
+          cooldown: 0,
+        });
+      }
+
+      // 8 עד 12 אבנים ומינרלים צפופים בתוך הכיס הסלעי
+      const rockCount = 8 + Math.floor(Math.random() * 5);
+      for (let i = 0; i < rockCount * 3; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const radius = 55 + Math.random() * 210;
+        const rx = snap(gx + Math.cos(angle) * radius);
+        const ry = snap(gy + Math.sin(angle) * radius);
+
+        if (getGroundZoneModifier(rx, ry) !== 'rocky') continue;
+        if (!isValidSpawn(rx, ry, 0.06, 82)) continue;
+
+        // שילוב עשיר של אבן רגילה (0), קריסטל כחול (1) ומינרל וולקני כתום (3)
+        const rRoll = Math.random();
+        const variant = rRoll < 0.42 ? 1 : rRoll < 0.72 ? 3 : 0;
+
+        nodes.push({
+          id: idCounter++,
+          type: 'rock',
+          x: rx,
+          y: ry,
+          variant,
+          subShape: Math.floor(Math.random() * 3),
+          scale: 1,
+          flip: Math.random() > 0.5,
+          cooldown: 0,
+        });
+      }
+    }
+  }
+
+  // 3. יערות דחוסים מלאים בהרבה עצים ומסעות חקירה ביער (dense_forest)
+  for (let gx = 3200; gx < WORLD_WIDTH - 3200; gx += 520) {
+    for (let gy = 3200; gy < WORLD_HEIGHT - 3200; gy += 520) {
+      if (getGroundZoneModifier(gx, gy) !== 'dense_forest') continue;
+      const biome = getBiome(gx, gy);
+      if (biome === 'ocean' || biome === 'shallow' || biome === 'beach' || biome === 'desert' || biome === 'volcanic') {
+        continue;
+      }
+      if (getTerrainValue(gx, gy) <= 0.06 || getElevationLevel(gx, gy) === 2) continue;
+
+      let treeVariant = 0;
+      if (biome === 'highlands') treeVariant = 2;
+      else if (biome === 'autumn') treeVariant = 4;
+      else if (biome === 'swamp') treeVariant = 5;
+      else if (biome === 'tundra') treeVariant = 6;
+
+      // 14 עד 22 עצים צפופים בכל מקטע של יער דחוס
+      const treeCount = 14 + Math.floor(Math.random() * 9);
+      for (let i = 0; i < treeCount * 3; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const radius = 40 + Math.random() * 270;
+        const tx = snap(gx + Math.cos(angle) * radius);
+        const ty = snap(gy + Math.sin(angle) * radius);
+
+        if (getGroundZoneModifier(tx, ty) !== 'dense_forest') continue;
+        if (!isValidSpawn(tx, ty, 0.04, 78)) continue;
+
+        nodes.push({
+          id: idCounter++,
+          type: 'tree',
+          x: tx,
+          y: ty,
+          variant: treeVariant,
+          subShape: Math.floor(Math.random() * 3),
+          scale: 1,
+          flip: Math.random() > 0.5,
+          cooldown: 0,
+        });
+      }
+
+      // תיבת אוצר או שיח פירות חבויים בתוך היער הדחוס
+      if (Math.random() < 0.45) {
+        const cx = snap(gx + (Math.random() - 0.5) * 140);
+        const cy = snap(gy + (Math.random() - 0.5) * 140);
+        if (isValidSpawn(cx, cy, 0.05, 85)) {
+          nodes.push({
+            id: idCounter++,
+            type: Math.random() < 0.45 ? 'chest' : 'food',
+            x: cx,
+            y: cy,
+            variant: 0,
+            subShape: 0,
+            scale: 1,
+            flip: false,
+            cooldown: 0,
+          });
+        }
+      }
+    }
+  }
+
+  // 4. עצים, סלעים ושיחי מזון פזורים בשאר אזורי המפה הרגילים
+  const spawnScatterCluster = (
     type: WorldNode['type'],
     clusterCount: number,
     minPerCluster: number,
@@ -299,7 +474,7 @@ export const generateWorldNodes = (): WorldNode[] => {
       const cx = snap(3000 + Math.random() * (WORLD_WIDTH - 6000));
       const cy = snap(3000 + Math.random() * (WORLD_HEIGHT - 6000));
 
-      if (!isValidSpawn(cx, cy, minElevation, 220)) continue;
+      if (!isValidSpawn(cx, cy, minElevation, 180)) continue;
 
       const biome = getBiome(cx, cy);
       let variant = 0;
@@ -321,10 +496,6 @@ export const generateWorldNodes = (): WorldNode[] => {
         if (biome === 'desert') variant = 1;
         else if (biome === 'swamp' || biome === 'volcanic') variant = 2;
         else if (biome === 'autumn') variant = 3;
-      } else if (type === 'water') {
-        if (biome === 'desert') variant = 1;
-        else if (biome === 'swamp') variant = 2;
-        else if (biome === 'tundra') variant = 3;
       }
 
       const countInCluster = minPerCluster + Math.floor(Math.random() * (maxPerCluster - minPerCluster + 1));
@@ -332,11 +503,11 @@ export const generateWorldNodes = (): WorldNode[] => {
 
       for (let i = 0; i < countInCluster * 4 && placed < countInCluster; i++) {
         const angle = Math.random() * Math.PI * 2;
-        const dist = i === 0 ? 0 : 100 + Math.random() * spreadRadius;
+        const dist = i === 0 ? 0 : 95 + Math.random() * spreadRadius;
         const nx = snap(cx + Math.cos(angle) * dist);
         const ny = snap(cy + Math.sin(angle) * dist);
 
-        if (isValidSpawn(nx, ny, minElevation, 120)) {
+        if (isValidSpawn(nx, ny, minElevation, 115)) {
           nodes.push({
             id: idCounter++,
             type,
@@ -356,14 +527,13 @@ export const generateWorldNodes = (): WorldNode[] => {
     }
   };
 
-  spawnCluster('tree', 110, 4, 7, 280, 0.03);
-  spawnCluster('rock', 75, 3, 6, 220, 0.06);
-  spawnCluster('food', 60, 3, 6, 200, 0.08);
-  spawnCluster('water', 40, 2, 4, 240, 0.1);
+  spawnScatterCluster('tree', 65, 3, 6, 260, 0.03);
+  spawnScatterCluster('rock', 40, 2, 5, 220, 0.06);
+  spawnScatterCluster('food', 65, 3, 6, 200, 0.08);
 
   let chestAttempts = 0;
   let chestsPlaced = 0;
-  while (chestsPlaced < 45 && chestAttempts < 3000) {
+  while (chestsPlaced < 35 && chestAttempts < 3000) {
     chestAttempts++;
     const rx = snap(3000 + Math.random() * (WORLD_WIDTH - 6000));
     const ry = snap(3000 + Math.random() * (WORLD_HEIGHT - 6000));

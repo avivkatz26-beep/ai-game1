@@ -24,8 +24,8 @@ import {
 import {
   canPlaceStructureAt,
   getBiome,
-  getBlendedGroundBiome,
   getElevationLevel,
+  getGroundZoneModifier,
   getTerrainValue,
   isPointInsideMine,
   isRampTile,
@@ -36,6 +36,15 @@ const drawCastShadow = (ctx: CanvasRenderingContext2D, w: number, h: number, off
   pRect(ctx, -w / 2 + offsetX, offsetY, w, h);
   ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
   pRect(ctx, -w / 2 + offsetX - 4, offsetY + 4, w + 8, h - 4);
+};
+
+// חישוב ביומה חלקה עם קו תפר אורגני עדין (ללא רעש מפוקסל מפוזר)
+const getSmoothGroundBiome = (wx: number, wy: number, fallback: BiomeType): BiomeType => {
+  const shiftX = Math.sin(wy * 0.014) * 34 + Math.cos(wx * 0.009) * 18;
+  const shiftY = Math.cos(wx * 0.014) * 34 + Math.sin(wy * 0.009) * 18;
+  const b = getBiome(wx + shiftX, wy + shiftY);
+  if (b === 'ocean' || b === 'shallow') return fallback;
+  return b;
 };
 
 export const drawOrganicGroundTile = (
@@ -100,7 +109,7 @@ export const drawOrganicGroundTile = (
   const isMountainSubTile = (sx: number, sy: number): boolean => {
     const cx = sx + SUB_TILE / 2;
     const cy = sy + SUB_TILE / 2;
-    const r = 38;
+    const r = 44;
     if (northLevel < 2 && westLevel < 2 && cx < r && cy < r) {
       return Math.hypot(cx - r, cy - r) <= r;
     }
@@ -139,22 +148,13 @@ export const drawOrganicGroundTile = (
   };
 
   if (level === 2) {
-    const hasRoundedCorner =
-      (northLevel < 2 && westLevel < 2) ||
-      (northLevel < 2 && eastLevel < 2) ||
-      (southLevel < 2 && westLevel < 2) ||
-      (southLevel < 2 && eastLevel < 2);
-
-    if (hasRoundedCorner) {
-      const underY = y - CLIFF_HEIGHT;
-      for (let sx = 0; sx < TILE_SIZE; sx += SUB_TILE) {
-        for (let sy = 0; sy < TILE_SIZE; sy += SUB_TILE) {
-          if (!isMountainSubTile(sx, sy)) {
-            const h = hash2D(x + sx, y + sy);
-            ctx.fillStyle = h > 0.5 ? pal.base : pal.alt1;
-            ctx.fillRect(x + sx, underY + sy, SUB_TILE, SUB_TILE);
-          }
-        }
+    const underY = y - CLIFF_HEIGHT;
+    for (let sx = 0; sx < TILE_SIZE; sx += SUB_TILE) {
+      for (let sy = 0; sy < TILE_SIZE; sy += SUB_TILE) {
+        const h = hash2D(x + sx, y + sy);
+        ctx.fillStyle = h > 0.5 ? pal.base : pal.alt1;
+        ctx.fillRect(x + sx, underY + sy, SUB_TILE, SUB_TILE);
+        ctx.fillRect(x + sx, y + sy, SUB_TILE, SUB_TILE);
       }
     }
 
@@ -256,6 +256,115 @@ export const drawOrganicGroundTile = (
     return;
   }
 
+  // עלייה חלקה ורציפה (רמפה אורגנית שמשתלבת בצבעי הרצפה ללא מדרגות מרובעות)
+  if (isRampTile(x + 80, y + 80)) {
+    const isHorizontal = (eastLevel === 1 || westLevel === 1) && northLevel === 0 && southLevel === 0;
+    const goingUpNorth = northLevel === 1;
+    const goingUpWest = westLevel === 1;
+
+    for (let sx = 0; sx < TILE_SIZE; sx += SUB_TILE) {
+      for (let sy = 0; sy < TILE_SIZE; sy += SUB_TILE) {
+        const wx = x + sx;
+        const wy = y + sy;
+        const h = hash2D(wx, wy);
+        ctx.fillStyle = h > 0.6 ? pal.alt1 : pal.base;
+        ctx.fillRect(wx, wy, SUB_TILE, SUB_TILE);
+      }
+    }
+
+    for (let sx = 0; sx < TILE_SIZE; sx += SUB_TILE) {
+      for (let sy = 0; sy < TILE_SIZE; sy += SUB_TILE) {
+        const wx = x + sx;
+        const wy = y + sy;
+
+        const progX = (sx + SUB_TILE / 2) / TILE_SIZE;
+        const progY = (sy + SUB_TILE / 2) / TILE_SIZE;
+
+        let progress = 0;
+        let edgeDist = 0.5;
+        if (!isHorizontal) {
+          progress = goingUpNorth ? 1 - progY : progY;
+          edgeDist = Math.min(progX, 1 - progX);
+        } else {
+          progress = goingUpWest ? 1 - progX : progX;
+          edgeDist = Math.min(progY, 1 - progY);
+        }
+
+        const edgeJitter = (hash2D(wx + 19, wy + 83) - 0.5) * 0.08;
+        const isOutsideSlope = edgeDist + edgeJitter < 0.06;
+
+        const lift = isOutsideSlope ? 0 : snap(progress * CLIFF_HEIGHT);
+        const drawSy = wy - lift;
+
+        if (!isOutsideSlope && lift > 4) {
+          const leftNeighborOut =
+            !isHorizontal &&
+            (sx === 0 ||
+              (sx - SUB_TILE + SUB_TILE / 2) / TILE_SIZE +
+                (hash2D(wx - SUB_TILE + 19, wy + 83) - 0.5) * 0.08 <
+                0.06);
+          const rightNeighborOut =
+            !isHorizontal &&
+            (sx === TILE_SIZE - SUB_TILE ||
+              1 -
+                (sx + SUB_TILE + SUB_TILE / 2) / TILE_SIZE +
+                (hash2D(wx + SUB_TILE + 19, wy + 83) - 0.5) * 0.08 <
+                0.06);
+          const bottomNeighborOut =
+            isHorizontal &&
+            (sy === TILE_SIZE - SUB_TILE ||
+              1 -
+                (sy + SUB_TILE + SUB_TILE / 2) / TILE_SIZE +
+                (hash2D(wx + 19, wy + SUB_TILE + 83) - 0.5) * 0.08 <
+                0.06);
+
+          if (leftNeighborOut || rightNeighborOut || bottomNeighborOut) {
+            ctx.fillStyle = pal.cliff;
+            ctx.fillRect(wx, drawSy + SUB_TILE, SUB_TILE, lift);
+          }
+        }
+
+        const localBiome = getSmoothGroundBiome(wx + SUB_TILE / 2, wy + SUB_TILE / 2, biome);
+        const localPal =
+          localBiome === 'ocean' || localBiome === 'shallow' ? pal : BIOME_PALETTES[localBiome];
+
+        const h = hash2D(wx, wy);
+        const h2 = hash2D(wx + 419, wy + 881);
+        const h3 = hash2D(wx + 911, wy + 277);
+        const wave = Math.sin(wx * 0.005 + wy * 0.005) * 0.14;
+        const val = h * 0.6 + h2 * 0.4 + wave;
+
+        let mainColor = localPal.base;
+        let subColor = localPal.alt1;
+
+        if (val > 0.66) {
+          mainColor = localPal.alt1;
+          subColor = localPal.base;
+        } else if (val < 0.24) {
+          mainColor = localPal.alt2;
+          subColor = localPal.base;
+        }
+
+        ctx.fillStyle = mainColor;
+        ctx.fillRect(wx, drawSy, SUB_TILE, SUB_TILE);
+
+        if (h2 > 0.45) {
+          ctx.fillStyle = subColor;
+          const px1 = Math.floor(h * 3) * 4;
+          const py1 = Math.floor(h2 * 3) * 4;
+          ctx.fillRect(wx + px1, drawSy + py1, 8, 4);
+        }
+        if (h3 > 0.72) {
+          ctx.fillStyle = h > 0.5 ? localPal.alt1 : localPal.alt2;
+          const px2 = Math.floor(h3 * 4) * 4;
+          const py2 = Math.floor(h * 4) * 4;
+          ctx.fillRect(wx + px2, drawSy + py2, 4, 4);
+        }
+      }
+    }
+    return;
+  }
+
   const hasAdjacentRamp =
     isRampTile(x + 80, y - 80) ||
     isRampTile(x + 80, y + TILE_SIZE + 80) ||
@@ -266,7 +375,11 @@ export const drawOrganicGroundTile = (
     if (level !== 1 || hasAdjacentRamp) return true;
     const cx = sx + SUB_TILE / 2;
     const cy = sy + SUB_TILE / 2;
-    const r = 38;
+    const wx = x + cx;
+    const wy = y + cy;
+    const organicWobble = Math.sin(wx * 0.045) * 8 + Math.cos(wy * 0.045) * 8;
+    const r = 64 + organicWobble;
+
     if (northLevel === 0 && westLevel === 0 && cx < r && cy < r) {
       return Math.hypot(cx - r, cy - r) <= r;
     }
@@ -283,48 +396,52 @@ export const drawOrganicGroundTile = (
   };
 
   if (level === 1) {
-    const hasPlateauCorner =
-      !hasAdjacentRamp &&
-      ((northLevel === 0 && westLevel === 0) ||
-        (northLevel === 0 && eastLevel === 0) ||
-        (southLevel === 0 && westLevel === 0) ||
-        (southLevel === 0 && eastLevel === 0));
-
-    if (hasPlateauCorner) {
-      for (let sx = 0; sx < TILE_SIZE; sx += SUB_TILE) {
-        for (let sy = 0; sy < TILE_SIZE; sy += SUB_TILE) {
-          if (!isPlateauSubTile(sx, sy)) {
-            const h = hash2D(x + sx, y + sy);
-            ctx.fillStyle = h > 0.5 ? pal.base : pal.alt1;
-            ctx.fillRect(x + sx, y + sy, SUB_TILE, SUB_TILE);
-          }
+    for (let sx = 0; sx < TILE_SIZE; sx += SUB_TILE) {
+      for (let sy = 0; sy < TILE_SIZE; sy += SUB_TILE) {
+        const wx = x + sx;
+        const wy = y + sy;
+        const h = hash2D(wx, wy);
+        ctx.fillStyle = h > 0.62 ? pal.alt1 : pal.base;
+        ctx.fillRect(wx, wy, SUB_TILE, SUB_TILE);
+        if (h > 0.35 && h <= 0.62) {
+          ctx.fillStyle = pal.alt1;
+          ctx.fillRect(wx + 4, wy + 4, 8, 8);
         }
       }
     }
 
-    if (southLevel === 0 && !isRampTile(x + 80, y + TILE_SIZE + 80)) {
-      for (let sx = 0; sx < TILE_SIZE; sx += SUB_TILE) {
-        if (!isPlateauSubTile(sx, TILE_SIZE - SUB_TILE)) continue;
-        const wx = x + sx;
-        const colH = hash2D(wx, y + 37);
+    for (let sx = 0; sx < TILE_SIZE; sx += SUB_TILE) {
+      for (let sy = 0; sy < TILE_SIZE; sy += SUB_TILE) {
+        if (!isPlateauSubTile(sx, sy)) continue;
+        const isBottomEdge =
+          sy === TILE_SIZE - SUB_TILE
+            ? southLevel === 0 && !isRampTile(x + 80, y + TILE_SIZE + 80)
+            : !isPlateauSubTile(sx, sy + SUB_TILE);
 
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
-        ctx.fillRect(wx, y + TILE_SIZE, SUB_TILE, 16);
+        if (isBottomEdge) {
+          const wx = x + sx;
+          const topY = drawY + sy + SUB_TILE;
+          const colH = hash2D(wx, y + sy + 37);
 
-        ctx.fillStyle = pal.cliff;
-        ctx.fillRect(wx, y + TILE_SIZE - CLIFF_HEIGHT, SUB_TILE, CLIFF_HEIGHT);
-        ctx.fillStyle = pal.cliffDark;
-        ctx.fillRect(wx, y + TILE_SIZE - 12, SUB_TILE, 12);
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+          ctx.fillRect(wx, topY + CLIFF_HEIGHT, SUB_TILE, 14);
 
-        if (colH > 0.45) {
-          ctx.fillRect(wx + 4, y + TILE_SIZE - CLIFF_HEIGHT + 4, 8, CLIFF_HEIGHT - 12);
+          ctx.fillStyle = pal.cliff;
+          ctx.fillRect(wx, topY, SUB_TILE, CLIFF_HEIGHT);
+          ctx.fillStyle = pal.cliffDark;
+          ctx.fillRect(wx, topY + CLIFF_HEIGHT - 12, SUB_TILE, 12);
+
+          if (colH > 0.45) {
+            ctx.fillRect(wx + 4, topY + 4, 8, CLIFF_HEIGHT - 12);
+          }
+          ctx.fillStyle = '#09090b';
+          ctx.fillRect(wx, topY + CLIFF_HEIGHT - 4, SUB_TILE, 4);
         }
-        ctx.fillStyle = '#09090b';
-        ctx.fillRect(wx, y + TILE_SIZE - 4, SUB_TILE, 4);
       }
     }
   }
 
+  // רינדור רצפה חלקה עם שינוי צבע באזורי סלע/מינרלים ויערות דחוסים
   for (let sx = 0; sx < TILE_SIZE; sx += SUB_TILE) {
     for (let sy = 0; sy < TILE_SIZE; sy += SUB_TILE) {
       if (level === 1 && !isPlateauSubTile(sx, sy)) continue;
@@ -332,50 +449,78 @@ export const drawOrganicGroundTile = (
       const wx = x + sx;
       const wy = y + sy;
 
-      const localBiome = getBlendedGroundBiome(wx, wy, biome);
+      const localBiome = getSmoothGroundBiome(wx + SUB_TILE / 2, wy + SUB_TILE / 2, biome);
       const localPal =
         localBiome === 'ocean' || localBiome === 'shallow' ? pal : BIOME_PALETTES[localBiome];
 
+      const zoneMod = getGroundZoneModifier(wx + SUB_TILE / 2, wy + SUB_TILE / 2);
+
       const h = hash2D(wx, wy);
       const h2 = hash2D(wx + 419, wy + 881);
-      const h3 = hash2D(wx + 1237, wy + 2903);
-      const wave = Math.sin(wx * 0.008 + wy * 0.006) * 0.25;
-      const val = h + wave;
+      const h3 = hash2D(wx + 911, wy + 277);
+      const wave = Math.sin(wx * 0.005 + wy * 0.005) * 0.14;
+      const val = h * 0.6 + h2 * 0.4 + wave;
 
       let mainColor = localPal.base;
-      let ditherColor1 = localPal.alt1;
-      let ditherColor2 = localPal.alt2;
+      let blendColor = localPal.alt1;
 
-      if (val > 0.72) {
+      if (val > 0.66) {
         mainColor = localPal.alt1;
-        ditherColor1 = localPal.base;
-        ditherColor2 = localPal.accent;
-      } else if (val < 0.28) {
+        blendColor = localPal.base;
+      } else if (val < 0.24) {
         mainColor = localPal.alt2;
-        ditherColor1 = localPal.base;
-        ditherColor2 = localPal.alt1;
+        blendColor = localPal.base;
+      }
+
+      if (zoneMod === 'rocky' && localBiome !== 'beach') {
+        mainColor = val > 0.58 ? '#64748b' : val < 0.3 ? '#334155' : '#475569';
+        blendColor = val > 0.5 ? '#94a3b8' : '#1e293b';
+      } else if (
+        zoneMod === 'dense_forest' &&
+        (localBiome === 'forest' || localBiome === 'swamp' || localBiome === 'highlands')
+      ) {
+        mainColor = val > 0.6 ? '#15803d' : val < 0.28 ? '#052e16' : '#14532d';
+        blendColor = '#166534';
       }
 
       ctx.fillStyle = mainColor;
       ctx.fillRect(wx, drawY + sy, SUB_TILE, SUB_TILE);
 
-      ctx.fillStyle = ditherColor1;
-      const px1 = Math.floor(h * 3) * 4;
-      const py1 = Math.floor(h2 * 3) * 4;
-      ctx.fillRect(wx + px1, drawY + sy + py1, 8, 8);
+      if (h2 > 0.45) {
+        ctx.fillStyle = blendColor;
+        const px1 = Math.floor(h * 3) * 4;
+        const py1 = Math.floor(h2 * 3) * 4;
+        ctx.fillRect(wx + px1, drawY + sy + py1, 8, 4);
+      }
 
-      if (h2 > 0.32) {
-        ctx.fillStyle = ditherColor2;
+      if (zoneMod === 'rocky' && h3 > 0.84) {
+        ctx.fillStyle = h > 0.5 ? '#38bdf8' : '#fb923c';
+        ctx.fillRect(wx + 4, drawY + sy + 4, 4, 4);
+      } else if (h3 > 0.72) {
+        ctx.fillStyle = zoneMod === 'dense_forest' ? '#22c55e' : h > 0.5 ? localPal.alt1 : localPal.alt2;
         const px2 = Math.floor(h3 * 4) * 4;
         const py2 = Math.floor(h * 4) * 4;
         ctx.fillRect(wx + px2, drawY + sy + py2, 4, 4);
       }
 
-      if (h3 > 0.48) {
-        ctx.fillStyle = h > 0.5 ? localPal.accent : ditherColor1;
-        const px3 = Math.floor(h2 * 4) * 4;
-        const py3 = Math.floor(h3 * 4) * 4;
-        ctx.fillRect(wx + px3, drawY + sy + py3, 4, 4);
+      const northBiome = getSmoothGroundBiome(wx + SUB_TILE / 2, wy - SUB_TILE / 2, localBiome);
+      if (northBiome !== localBiome && northBiome !== 'ocean' && northBiome !== 'shallow') {
+        const nPal = BIOME_PALETTES[northBiome];
+        ctx.fillStyle = nPal.base;
+        ctx.fillRect(wx, drawY + sy, SUB_TILE, 4);
+        if (h > 0.45) {
+          ctx.fillRect(wx + 4, drawY + sy + 4, 8, 4);
+        }
+      }
+
+      const westBiome = getSmoothGroundBiome(wx - SUB_TILE / 2, wy + SUB_TILE / 2, localBiome);
+      if (westBiome !== localBiome && westBiome !== 'ocean' && westBiome !== 'shallow') {
+        const wPal = BIOME_PALETTES[westBiome];
+        ctx.fillStyle = wPal.base;
+        ctx.fillRect(wx, drawY + sy, 4, SUB_TILE);
+        if (h2 > 0.45) {
+          ctx.fillRect(wx + 4, drawY + sy + 4, 4, 8);
+        }
       }
 
       if (level === 1) {
@@ -398,130 +543,50 @@ export const drawOrganicGroundTile = (
         if (leftEmpty) ctx.fillRect(wx, drawY + sy, 4, SUB_TILE);
         if (rightEmpty) ctx.fillRect(wx + SUB_TILE - 4, drawY + sy, 4, SUB_TILE);
       }
-
-      const topBiome = getBlendedGroundBiome(wx, wy - SUB_TILE, biome);
-      if (topBiome !== localBiome && topBiome !== 'ocean' && topBiome !== 'shallow') {
-        const topPal = BIOME_PALETTES[topBiome];
-        ctx.fillStyle = h > 0.5 ? topPal.base : topPal.alt1;
-        ctx.fillRect(wx + (h > 0.5 ? 4 : 12), drawY + sy, 8, 8);
-        if (h > 0.35) ctx.fillRect(wx + 12, drawY + sy + 8, 4, 4);
-      }
-
-      const leftBiome = getBlendedGroundBiome(wx - SUB_TILE, wy, biome);
-      if (leftBiome !== localBiome && leftBiome !== 'ocean' && leftBiome !== 'shallow') {
-        const leftPal = BIOME_PALETTES[leftBiome];
-        ctx.fillStyle = h > 0.5 ? leftPal.base : leftPal.alt1;
-        ctx.fillRect(wx, drawY + sy + (h > 0.5 ? 4 : 12), 8, 8);
-        if (h > 0.35) ctx.fillRect(wx + 8, drawY + sy + 12, 4, 4);
-      }
     }
   }
 
   if (level === 0 && !isRampTile(x + 80, y + 80)) {
     if (northLevel >= 1) {
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
-      ctx.fillRect(x, y, TILE_SIZE, 20);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+      ctx.fillRect(x, y, TILE_SIZE, 16);
     }
     if (westLevel >= 1) {
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
-      ctx.fillRect(x, y, 16, TILE_SIZE);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
+      ctx.fillRect(x, y, 12, TILE_SIZE);
     }
   }
 
-  if (isRampTile(x + 80, y + 80)) {
-    const isHorizontal = (eastLevel === 1 || westLevel === 1) && northLevel === 0 && southLevel === 0;
-    const stepsCount = 6;
+  const tileHash = hash2D(x * 1.37, y * 2.13);
+  const offsetHashX = Math.floor(hash2D(x + 73, y + 19) * 100);
+  const offsetHashY = Math.floor(hash2D(x + 29, y + 97) * 100);
 
-    if (!isHorizontal) {
-      const goingUpNorth = northLevel === 1;
-
-      ctx.fillStyle = pal.cliff;
-      ctx.fillRect(x, y - CLIFF_HEIGHT, TILE_SIZE, CLIFF_HEIGHT + 8);
-      ctx.fillStyle = pal.base;
-      ctx.fillRect(x + 12, y - CLIFF_HEIGHT, TILE_SIZE - 24, CLIFF_HEIGHT + 8);
-
-      for (let i = 0; i < stepsCount; i++) {
-        const progress = goingUpNorth ? i / stepsCount : (stepsCount - 1 - i) / stepsCount;
-        const lift = snap(progress * CLIFF_HEIGHT);
-        const sy = y + snap(i * (TILE_SIZE / stepsCount)) - lift;
-        const sh = snap(TILE_SIZE / stepsCount) + 8;
-
-        const sideIndent = 16 + ((i * 4) % 8);
-        const rw = TILE_SIZE - sideIndent * 2;
-        const rx = x + sideIndent;
-
-        ctx.fillStyle = pal.cliff;
-        ctx.fillRect(rx, sy + sh - 4, rw, lift + 8);
-        ctx.fillStyle = pal.stepMid;
-        ctx.fillRect(rx, sy, rw, sh);
-        ctx.fillStyle = pal.stepLight;
-        ctx.fillRect(rx + 4, sy, rw - 8, 4);
-        ctx.fillStyle = pal.stepShadow;
-        ctx.fillRect(rx + 4, sy + sh - 4, rw - 8, 4);
-      }
-    } else {
-      const goingUpWest = westLevel === 1;
-      for (let i = 0; i < stepsCount; i++) {
-        const progress = goingUpWest ? (stepsCount - 1 - i) / stepsCount : i / stepsCount;
-        const lift = snap(progress * CLIFF_HEIGHT);
-        const sx = x + snap(i * (TILE_SIZE / stepsCount));
-        const sw = snap(TILE_SIZE / stepsCount) + 4;
-
-        const topIndent = 16 + ((i * 4) % 8);
-        const rh = TILE_SIZE - topIndent * 2;
-        const ry = y + topIndent - lift;
-
-        ctx.fillStyle = pal.cliff;
-        ctx.fillRect(sx, ry + rh, sw, lift + 4);
-        ctx.fillStyle = pal.stepMid;
-        ctx.fillRect(sx, ry, sw, rh);
-        ctx.fillStyle = pal.stepLight;
-        ctx.fillRect(sx, ry + 4, 4, rh - 8);
-        ctx.fillStyle = pal.stepShadow;
-        ctx.fillRect(sx + sw - 4, ry + 4, 4, rh - 8);
-      }
-    }
-    return;
-  }
-
-  const tileHash = hash2D(x, y);
   if (biome === 'beach') {
-    ctx.fillStyle = '#ca8a04';
-    ctx.fillRect(x + 24, drawY + 40, 36, 4);
-    ctx.fillStyle = '#fef9c3';
-    ctx.fillRect(x + 24, drawY + 36, 36, 4);
-    if (tileHash > 0.45) {
+    if (tileHash > 0.65) {
       ctx.fillStyle = '#fffbeb';
-      ctx.fillRect(x + 56, drawY + 72, 12, 8);
+      ctx.fillRect(x + 24 + offsetHashX, drawY + 24 + offsetHashY, 12, 8);
       ctx.fillStyle = '#f472b6';
-      ctx.fillRect(x + 60, drawY + 76, 4, 4);
+      ctx.fillRect(x + 28 + offsetHashX, drawY + 28 + offsetHashY, 4, 4);
     }
   } else if (biome === 'forest') {
-    ctx.fillStyle = '#14532d';
-    ctx.fillRect(x + 28, drawY + 40, 4, 12);
-    ctx.fillStyle = '#4ade80';
-    ctx.fillRect(x + 24, drawY + 36, 4, 8);
-    if (tileHash > 0.35) {
-      ctx.fillStyle = '#fef08a';
-      ctx.fillRect(x + 48, drawY + 60, 8, 8);
-      ctx.fillStyle = '#f97316';
-      ctx.fillRect(x + 52, drawY + 60, 4, 4);
-    }
     if (tileHash > 0.72) {
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(x + 20 + offsetHashX, drawY + 20 + offsetHashY, 8, 8);
+      ctx.fillStyle = '#f97316';
+      ctx.fillRect(x + 24 + offsetHashX, drawY + 20 + offsetHashY, 4, 4);
+    } else if (tileHash < 0.14) {
       ctx.fillStyle = '#fef3c7';
-      ctx.fillRect(x + 112, drawY + 116, 4, 8);
+      ctx.fillRect(x + 24 + offsetHashX, drawY + 24 + offsetHashY, 4, 8);
       ctx.fillStyle = '#ef4444';
-      ctx.fillRect(x + 108, drawY + 112, 12, 4);
+      ctx.fillRect(x + 20 + offsetHashX, drawY + 20 + offsetHashY, 12, 4);
     }
   } else if (biome === 'volcanic') {
-    if (tileHash > 0.55) {
+    if (tileHash > 0.62) {
       const glow = Math.floor(tick / 12) % 2;
       ctx.fillStyle = '#7f1d1d';
-      ctx.fillRect(x + 52, drawY + 72, 44, 12);
-      ctx.fillStyle = '#dc2626';
-      ctx.fillRect(x + 56, drawY + 76, 36, 8);
+      ctx.fillRect(x + 20 + offsetHashX * 0.6, drawY + 20 + offsetHashY * 0.6, 36, 10);
       ctx.fillStyle = glow === 0 ? '#f97316' : '#facc15';
-      ctx.fillRect(x + 60, drawY + 76, 24, 4);
+      ctx.fillRect(x + 24 + offsetHashX * 0.6, drawY + 22 + offsetHashY * 0.6, 24, 4);
     }
   }
 };
@@ -868,17 +933,17 @@ export const renderGameFrame = ({
 
   for (const n of nodes) {
     if (
-      n.x < curCamX - 180 ||
-      n.x > curCamX + viewportW + 180 ||
-      n.y < curCamY - 180 ||
-      n.y > curCamY + viewportH + 180
+      n.x < curCamX - 320 ||
+      n.x > curCamX + viewportW + 320 ||
+      n.y < curCamY - 320 ||
+      n.y > curCamY + viewportH + 320
     ) {
       continue;
     }
     const elevOffset = getElevationLevel(n.x, n.y) === 1 ? -CLIFF_HEIGHT : 0;
 
     renderList.push({
-      y: n.y,
+      y: n.type === 'water' ? n.y - 90 : n.y,
       draw: () => {
         const isDepleted = n.cooldown > 0;
         const sway = snap(Math.sin(tick * 0.05 + n.x * 0.01) * 4);
@@ -899,21 +964,54 @@ export const renderGameFrame = ({
           pRect(ctx, -24, -8, 48, 4);
           pRect(ctx, -8, -12, 16, 12);
         } else if (n.type === 'water') {
-          const borderCol = n.variant === 1 ? '#b45309' : n.variant === 2 ? '#052e16' : '#78350f';
-          const waterDeep = n.variant === 2 ? '#0f766e' : '#0284c7';
-          const waterLight = n.variant === 2 ? '#2dd4bf' : '#38bdf8';
+          // אגם גדול וטבעי עם חוף, מים רדודים ועמוקים, קני סוף ואבנים
+          const shoreCol = n.variant === 1 ? '#d97706' : n.variant === 2 ? '#14532d' : '#eab308';
+          const waterOuter = n.variant === 2 ? '#0f766e' : '#0284c7';
+          const waterMid = n.variant === 2 ? '#14b8a6' : '#0ea5e9';
+          const waterDeep = n.variant === 2 ? '#115e59' : '#0369a1';
 
-          ctx.fillStyle = borderCol;
-          pRect(ctx, -48, -28, 96, 56);
-          pRect(ctx, -36, -36, 72, 72);
-          ctx.fillStyle = '#0c4a6e';
-          pRect(ctx, -40, -20, 80, 40);
+          // גדת חול/אדמה מעוגלת מסביב לאגם
+          ctx.fillStyle = shoreCol;
+          pRect(ctx, -164, -96, 328, 192);
+          pRect(ctx, -192, -64, 384, 128);
+          pRect(ctx, -124, -116, 248, 232);
+
+          // קו מים חיצוני (רדוד)
+          ctx.fillStyle = waterOuter;
+          pRect(ctx, -152, -84, 304, 168);
+          pRect(ctx, -180, -52, 360, 104);
+          pRect(ctx, -112, -104, 224, 208);
+
+          // מים בינוניים
+          ctx.fillStyle = waterMid;
+          pRect(ctx, -132, -68, 264, 136);
+          pRect(ctx, -160, -38, 320, 76);
+          pRect(ctx, -92, -88, 184, 176);
+
+          // מרכז עמוק של האגם
           ctx.fillStyle = waterDeep;
-          pRect(ctx, -40, -16, 80, 36);
-          ctx.fillStyle = waterLight;
-          pRect(ctx, -28, -12, 56, 24);
+          pRect(ctx, -84, -44, 168, 88);
+          pRect(ctx, -56, -58, 112, 116);
+
+          // אדוות וברק על המים
+          ctx.fillStyle = '#bae6fd';
+          pRect(ctx, -76 + sway, -36, 44, 4);
+          pRect(ctx, 24 - sway, 18, 48, 4);
+          pRect(ctx, -36 + sway, 48, 36, 4);
+          pRect(ctx, 18 + sway, -56, 32, 4);
           ctx.fillStyle = '#e0f2fe';
-          pRect(ctx, -16 + sway, -8, 20, 4);
+          pRect(ctx, -64 + sway, -36, 18, 4);
+          pRect(ctx, 36 - sway, 18, 18, 4);
+
+          // קני סוף ואבנים קטנות על שפת האגם
+          ctx.fillStyle = '#15803d';
+          pRect(ctx, -164, -76, 10, 22);
+          pRect(ctx, -152, -70, 10, 16);
+          pRect(ctx, 148, 60, 10, 22);
+          pRect(ctx, 136, 66, 10, 16);
+          ctx.fillStyle = '#64748b';
+          pRect(ctx, 132, -82, 22, 14);
+          pRect(ctx, -144, 72, 20, 14);
         } else if (n.type === 'food') {
           drawCastShadow(ctx, 52, 12, 8, 8);
           ctx.fillStyle = '#052e16';
@@ -1106,51 +1204,164 @@ export const renderGameFrame = ({
     });
   }
 
+  // רינדור דמות שחקן בסגנון Chibi 16-bit RPG עם קווי מתאר כהים (Pixel Outline)
   const playerElevOffset = getElevationLevel(state.x, state.y) === 1 ? -CLIFF_HEIGHT : 0;
   renderList.push({
     y: state.y,
     draw: () => {
       const px = snap(state.x);
       const py = snap(state.y + playerElevOffset);
-      const walkBob = state.isMoving ? Math.abs(snap(Math.sin(tick * 0.28) * 4)) : 0;
+      const cycle = state.isMoving ? Math.sin(tick * 0.34) : 0;
+      const bounce = state.isMoving ? Math.abs(snap(cycle * 3)) : 0;
+      const legL = state.isMoving ? snap(cycle * 3) : 0;
+      const legR = state.isMoving ? snap(-cycle * 3) : 0;
 
       ctx.save();
-      ctx.translate(px, py - walkBob);
+      ctx.translate(px, py - bounce);
       if (state.dir === 'left') ctx.scale(-1, 1);
 
-      ctx.fillStyle = 'rgba(0,0,0,0.34)';
-      pRect(ctx, -14, 10 + walkBob, 28, 8);
+      const outline = '#18181b';
 
-      ctx.fillStyle = '#1e3a8a';
-      pRect(ctx, -10, 2, 8, 10);
-      pRect(ctx, 2, 2, 8, 10);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+      pRect(ctx, -14, 10 + bounce, 28, 6);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
+      pRect(ctx, -10, 16 + bounce, 20, 3);
 
-      ctx.fillStyle = state.tools.hasFurCoat ? '#78350f' : '#dc2626';
-      pRect(ctx, -12, -20, 24, 24);
+      ctx.fillStyle = outline;
+      pRect(ctx, -19, -22, 9, 18);
+      ctx.fillStyle = '#78350f';
+      pRect(ctx, -17, -20, 6, 14);
+      ctx.fillStyle = '#d97706';
+      pRect(ctx, -17, -20, 6, 5);
+      ctx.fillStyle = '#facc15';
+      pRect(ctx, -15, -13, 3, 3);
+
+      ctx.fillStyle = outline;
+      pRect(ctx, -9 + legL, 2, 8, 12);
+      ctx.fillStyle = '#334155';
+      pRect(ctx, -7 + legL, 3, 5, 5);
+      ctx.fillStyle = '#78350f';
+      pRect(ctx, -7 + legL, 8, 6, 4);
+
+      ctx.fillStyle = outline;
+      pRect(ctx, 1 + legR, 2, 8, 12);
+      ctx.fillStyle = '#475569';
+      pRect(ctx, 3 + legR, 3, 5, 5);
+      ctx.fillStyle = '#92400e';
+      pRect(ctx, 3 + legR, 8, 6, 4);
+
+      ctx.fillStyle = outline;
+      pRect(ctx, -12, -21, 24, 24);
+
       if (state.tools.hasFurCoat) {
+        ctx.fillStyle = '#78350f';
+        pRect(ctx, -10, -19, 20, 19);
+        ctx.fillStyle = '#92400e';
+        pRect(ctx, -8, -19, 16, 18);
         ctx.fillStyle = '#fef3c7';
-        pRect(ctx, -12, -20, 24, 6);
+        pRect(ctx, -11, -20, 22, 6);
+        pRect(ctx, -10, -3, 20, 3);
+      } else {
+        ctx.fillStyle = '#0369a1';
+        pRect(ctx, -10, -19, 20, 19);
+        ctx.fillStyle = '#0284c7';
+        pRect(ctx, -8, -19, 16, 17);
+        ctx.fillStyle = '#b91c1c';
+        pRect(ctx, -10, -20, 20, 5);
+        ctx.fillStyle = '#ef4444';
+        pRect(ctx, -8, -20, 16, 4);
+        const scarfWave = snap(Math.sin(tick * 0.25) * 2);
+        ctx.fillStyle = outline;
+        pRect(ctx, -16, -18 + scarfWave, 6, 7);
+        ctx.fillStyle = '#ef4444';
+        pRect(ctx, -15, -17 + scarfWave, 4, 5);
       }
 
-      ctx.fillStyle = '#fed7aa';
-      pRect(ctx, -10, -36, 20, 16);
-      ctx.fillStyle = '#0f172a';
-      pRect(ctx, 4, -30, 4, 4);
+      ctx.fillStyle = '#451a03';
+      pRect(ctx, -10, -4, 20, 4);
+      ctx.fillStyle = '#facc15';
+      pRect(ctx, 1, -4, 5, 4);
 
-      ctx.fillStyle = '#eab308';
-      pRect(ctx, -14, -40, 28, 4);
-      ctx.fillStyle = '#ca8a04';
-      pRect(ctx, -10, -48, 20, 8);
+      ctx.fillStyle = outline;
+      pRect(ctx, -13, -43, 26, 23);
+
+      ctx.fillStyle = '#fdba74';
+      pRect(ctx, -11, -41, 22, 19);
+      ctx.fillStyle = '#fed7aa';
+      pRect(ctx, -9, -41, 19, 17);
+
+      ctx.fillStyle = '#451a03';
+      pRect(ctx, -11, -41, 22, 6);
+      pRect(ctx, -11, -36, 6, 12);
+      pRect(ctx, -6, -36, 4, 5);
+      ctx.fillStyle = '#78350f';
+      pRect(ctx, -9, -40, 16, 4);
+
+      ctx.fillStyle = '#0f172a';
+      pRect(ctx, 0, -33, 3, 5);
+      ctx.fillStyle = '#ffffff';
+      pRect(ctx, 1, -33, 2, 2);
+
+      ctx.fillStyle = '#0f172a';
+      pRect(ctx, 6, -33, 3, 5);
+      ctx.fillStyle = '#ffffff';
+      pRect(ctx, 7, -33, 2, 2);
+
+      ctx.fillStyle = '#fb7185';
+      pRect(ctx, -2, -27, 3, 2);
+      ctx.fillStyle = '#fb7185';
+      pRect(ctx, 7, -27, 3, 2);
+
+      ctx.fillStyle = outline;
+      pRect(ctx, -16, -45, 32, 5);
+      pRect(ctx, -12, -52, 24, 8);
+      ctx.fillStyle = '#d97706';
+      pRect(ctx, -14, -44, 28, 3);
+      ctx.fillStyle = '#f59e0b';
+      pRect(ctx, -10, -50, 20, 6);
+      ctx.fillStyle = '#fbbf24';
+      pRect(ctx, -8, -50, 14, 3);
+      ctx.fillStyle = '#78350f';
+      pRect(ctx, -10, -46, 20, 2);
+
+      const handX = 8;
+      const handY = -12;
 
       if (state.isAttacking || state.isChopping) {
-        ctx.fillStyle = state.tools.hasSpear ? '#38bdf8' : '#cbd5e1';
-        pRect(ctx, 12, -16, state.tools.hasSpear ? 28 : 16, 6);
+        if (state.tools.hasSpear) {
+          ctx.fillStyle = outline;
+          pRect(ctx, handX, -15, 34, 6);
+          ctx.fillStyle = '#92400e';
+          pRect(ctx, handX + 1, -14, 22, 4);
+          ctx.fillStyle = '#38bdf8';
+          pRect(ctx, handX + 23, -16, 10, 8);
+          ctx.fillStyle = '#e0f2fe';
+          pRect(ctx, handX + 25, -14, 6, 4);
+        } else {
+          ctx.fillStyle = outline;
+          pRect(ctx, handX, -15, 18, 6);
+          pRect(ctx, handX + 12, -22, 10, 16);
+          ctx.fillStyle = '#92400e';
+          pRect(ctx, handX + 1, -14, 14, 4);
+          ctx.fillStyle = '#cbd5e1';
+          pRect(ctx, handX + 14, -20, 6, 12);
+        }
       } else if (state.tools.hasTorch) {
-        ctx.fillStyle = '#78350f';
-        pRect(ctx, 12, -22, 4, 16);
+        const flicker = snap(Math.sin(tick * 0.45) * 2);
+        ctx.fillStyle = outline;
+        pRect(ctx, handX + 3, -22, 6, 16);
+        ctx.fillStyle = '#92400e';
+        pRect(ctx, handX + 4, -20, 4, 13);
         ctx.fillStyle = '#f97316';
-        pRect(ctx, 10, -28, 8, 8);
+        pRect(ctx, handX + 2, -28 - flicker, 8, 8 + flicker);
+        ctx.fillStyle = '#fef08a';
+        pRect(ctx, handX + 4, -26 - flicker, 4, 5);
       }
+
+      ctx.fillStyle = outline;
+      pRect(ctx, handX - 2, handY - 2, 7, 7);
+      ctx.fillStyle = '#fed7aa';
+      pRect(ctx, handX - 1, handY - 1, 5, 5);
 
       ctx.restore();
     },
@@ -1159,6 +1370,56 @@ export const renderGameFrame = ({
   renderList.sort((a, b) => a.y - b.y);
   for (const item of renderList) {
     item.draw();
+  }
+
+  for (const b of visibleBuildings) {
+    if (b.roofAlpha <= 0.02) continue;
+    const elevOffset = getElevationLevel(b.x, b.y) === 1 ? -CLIFF_HEIGHT : 0;
+    const bx = snap(b.x);
+    const by = snap(b.y + elevOffset);
+    const hw = snap(b.w / 2);
+    const hh = snap(b.h / 2);
+    const isWood = b.kind === 'cabin' || b.kind === 'shipwreck' || b.kind === 'manor';
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, b.roofAlpha));
+
+    ctx.fillStyle = isWood ? '#92400e' : '#334155';
+    pRect(ctx, bx - hw - 8, by - hh - 36, b.w + 16, b.h + 24);
+
+    ctx.fillStyle = isWood ? '#b45309' : '#475569';
+    for (let ry = by - hh - 28; ry < by + hh - 20; ry += 20) {
+      pRect(ctx, bx - hw - 4, ry, b.w + 8, 12);
+    }
+
+    ctx.fillStyle = isWood ? '#f59e0b' : '#94a3b8';
+    pRect(ctx, bx - hw - 8, by - 12, b.w + 16, 8);
+
+    ctx.fillStyle = isWood ? '#451a03' : '#0f172a';
+    pRect(ctx, bx - hw - 8, by + hh - 16, b.w + 16, 8);
+
+    ctx.restore();
+  }
+
+  for (const m of visibleMines) {
+    if (m.roofAlpha <= 0.02) continue;
+    const elevOffset = getElevationLevel(m.x, m.y) === 1 ? -CLIFF_HEIGHT : 0;
+    const mx = snap(m.x);
+    const my = snap(m.y + elevOffset);
+    const hw = snap(m.w / 2);
+    const hh = snap(m.h / 2);
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, m.roofAlpha));
+
+    ctx.fillStyle = '#1e293b';
+    pRect(ctx, mx - hw - 6, my - hh - 32, m.w + 12, m.h + 20);
+    ctx.fillStyle = '#334155';
+    pRect(ctx, mx - hw + 8, my - hh - 20, m.w - 16, m.h - 12);
+    ctx.fillStyle = '#475569';
+    pRect(ctx, mx - hw + 24, my - hh - 8, m.w - 48, m.h - 36);
+
+    ctx.restore();
   }
 
   if (state.placingType) {
